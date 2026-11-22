@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# rex-tidy -- close Rex sessions that nothing has used for a day.
+#
+# Run nightly by launchd (launchd/com.dion.rex-tidy.plist). Agents open a Rex
+# session or pane per task and rarely close it, so idle shells and finished
+# agents pile up. For every session on the local Rex server:
+#
+#   * a session named in KEEP is never touched;
+#   * every pane in it is checked. A pane is idle when its program has exited,
+#     or when nothing has written to its terminal for MIN_IDLE hours and its
+#     foreground is either a shell at its prompt or an agent whose last
+#     reported status is idle or done. An agent reporting anything else
+#     (working, blocked on you) and any other program (a server, a watcher)
+#     keeps the pane active, however quiet;
+#   * a pane Rex cannot describe counts as active: unknown is never idle;
+#   * the session is closed (`rex kill`) only when every pane in it is idle.
+#
+# Closing a session ends its programs. Claude and Codex conversations can be
+# reopened from their own history; worktrees and files are not touched.
+#
+# Settings in ~/.config/rex-tidy.conf (optional, kept out of this repo):
+#   KEEP       space-separated session labels never to close (default none)
+#   MIN_IDLE   hours with no terminal output before a pane counts (default 24)
+#   DRY_UNTIL  YYYY-MM-DD: until this date, report only (default none)
+#
+# Safe to run by hand: `rex-tidy --dry-run` reports without closing anything.
+# Log: ~/Library/Logs/rex-tidy.log
+
+set -uo pipefail
+PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/bin:$HOME/.local/bin:$PATH"
+
+KEEP=""
+MIN_IDLE=24
+DRY_UNTIL=""
+CONF="$HOME/.config/rex-tidy.conf"
+# shellcheck source=/dev/null
+[ -f "$CONF" ] && . "$CONF"
+
+DRY=0
+case "${1:-}" in
+  --dry-run|-n) DRY=1 ;;
+  "") ;;
+  -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+  *) echo "rex-tidy: unknown option $1 (try --dry-run)" >&2; exit 2 ;;
+esac
+if [ -n "$DRY_UNTIL" ] && [ "$(date +%F)" \< "$DRY_UNTIL" ]; then DRY=1; fi
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
+
+for tool in rex jq; do
+  command -v "$tool" >/dev/null || { log "skip: $tool not found"; exit 0; }
+done
+sessions=$(rex --autostart=false ls --json 2>/dev/null) || { log "skip: no Rex server running"; exit 0; }
+
+now=$(date +%s)
+min_idle_s=$((MIN_IDLE * 3600))
+closed=0 kept=0
+
+# pane_state SESSION BLOCK -> prints "idle <why>" or "active <why>"
+pane_state() {
+  local s=$1 b=$2 proc status fg pid name tty age state
+  proc=$(rex --autostart=false api call -s "$s" com.superlogical.terminal.process "{\"block_id\":\"$b\"}" 2>/dev/null) \
+    || { echo "active unknown (Rex could not describe it)"; return; }
+  fg=$(jq -r '.foreground // empty | .pid // empty' <<<"$proc")
+  if [ -z "$fg" ]; then echo "idle program exited"; return; fi
+  pid=$fg
+  name=$(jq -r '.foreground.name // ""' <<<"$proc"); name=${name#-}
+  tty=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
+  if [ -z "$tty" ] || [ "$tty" = "??" ] || [ ! -e "/dev/$tty" ]; then
+    echo "active $name (no terminal to time)"; return
+  fi
+  age=$(( now - $(stat -f %m "/dev/$tty") ))
+  status=$(rex --autostart=false api call -s "$s" com.superlogical.terminal.program_status "{\"block_id\":\"$b\"}" 2>/dev/null)
+  state=$(jq -r '[.records[]?] | sort_by(.updated_at) | last | if . then "\(.app):\(.state)" else "" end' <<<"${status:-{\}}" 2>/dev/null)
+  local quiet="$((age / 3600))h quiet"
+  case "$name" in
+    zsh|bash|fish|sh|dash)
+      if [ "$age" -ge "$min_idle_s" ]; then echo "idle shell, $quiet"; else echo "active shell, $quiet"; fi
+      return ;;
+  esac
+  case "$state" in
+    *:idle|*:done)
+      if [ "$age" -ge "$min_idle_s" ]; then echo "idle $state, $quiet"; else echo "active $state, $quiet"; fi ;;
+    "") echo "active $name (a program, not an agent)" ;;
+    *) echo "active $state" ;;
+  esac
+}
+
+while IFS=$'\t' read -r sid label; do
+  [ -n "$sid" ] || continue
+  case " $KEEP " in *" $label "*) kept=$((kept + 1)); continue ;; esac
+  blocks=$(rex --autostart=false block ls -s "$sid" --json 2>/dev/null | jq -r '.blocks[]?.block_id') || { log "keep $label: could not list its panes"; continue; }
+  [ -n "$blocks" ] || { log "keep $label: no panes to judge"; continue; }
+  all_idle=1 reasons=""
+  for b in $blocks; do
+    r=$(pane_state "$sid" "$b")
+    reasons="$reasons; ${r#* }"
+    [ "${r%% *}" = idle ] || all_idle=0
+  done
+  reasons=${reasons#; }
+  if [ "$all_idle" = 1 ]; then
+    if [ "$DRY" = 1 ]; then
+      log "would close $label ($reasons)"
+    elif rex --autostart=false kill "$sid" >/dev/null 2>&1; then
+      log "closed $label ($reasons)"; closed=$((closed + 1))
+    else
+      log "failed to close $label"
+    fi
+  else
+    log "keep $label ($reasons)"
+  fi
+done < <(jq -r '.sessions[] | [.session_id, .label] | @tsv' <<<"$sessions")
+
+log "done: closed $closed, kept $kept by KEEP$([ "$DRY" = 1 ] && echo ' (dry run: nothing closed)')"

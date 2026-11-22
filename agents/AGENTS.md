@@ -64,6 +64,14 @@ cannot transfer ownership across machines. Never steal a live claim or treat a
 lost dispatch reply as permission to launch a duplicate. Respect the project's
 review, integration and installation checks, and keep unverified routes disabled.
 
+## Close the terminals you opened
+
+When your task is done, close any Rex session, tab or pane you started for it
+(`rex kill`, `rex window close`, `rex block close`), unless the person is still
+using it or it runs something meant to stay up, such as a server. Never close
+one you didn't start. A nightly `rex-tidy` closes what is left idle for a day,
+but don't leave your work for it.
+
 ## Name each project's home session the same way
 
 Every project in the fleet has one long-lived Claude desktop session that the

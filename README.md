@@ -222,6 +222,7 @@ cron: a job due while the Mac sleeps runs on wake, where cron skips it.
 | Agent | Runs | When | Log |
 |---|---|---|---|
 | `com.dion.nightly-update` | `~/bin/nightly-update.sh`: `brew update`, `upgrade --formula`, `upgrade --cask`, `cleanup`, then any executables in `~/.config/nightly-update.d` (this Mac's own steps, kept out of this repo) | 03:00 daily | `~/Library/Logs/nightly-update.log` |
+| `com.dion.rex-tidy` | `~/bin/rex-tidy`: closes Rex sessions whose every pane has been idle a day (see Rex tidy) | 03:40 daily | `~/Library/Logs/rex-tidy.log` |
 
 The plists are **copied, not linked**, unlike everything else here: launchd
 expands neither `~` nor `$HOME`, so each template says `__HOME__` and the
@@ -341,6 +342,21 @@ Uncommitted changes are never touched; they're listed in the log and in a
 notification. `git-tidy --dry-run` shows what it would do. Settings:
 `~/.config/git-tidy.conf` (`MIN_AGE`, `ARCHIVE_AFTER`, `SKIP`). Log:
 `~/Library/Logs/git-tidy.log`.
+
+## Rex tidy
+
+`rex-tidy` runs nightly at 03:40 (launchd). Agents open a Rex session or pane
+per task and rarely close it; this closes a session only when every pane in it
+is idle: its program exited, or nothing has written to its terminal for
+`MIN_IDLE` hours (default 24) and it is a shell at its prompt or an agent whose
+last reported status is idle or done. An agent that is working or blocked on
+you, any other program (a server, a watcher), and any pane Rex cannot describe
+keep the session open. Sessions named in `KEEP` are never touched. Closing a
+session ends its programs; Claude and Codex conversations can be reopened from
+their own history, and no files are touched. `rex-tidy --dry-run` shows what it
+would do. Settings: `~/.config/rex-tidy.conf` (`KEEP`, `MIN_IDLE`,
+`DRY_UNTIL`, a date before which it only reports). Log:
+`~/Library/Logs/rex-tidy.log`.
 
 ## Code archive
 
