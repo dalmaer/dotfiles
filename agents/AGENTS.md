@@ -47,15 +47,16 @@ names. The locator is local inventory, not permission or proof of availability.
 Keep machine names, private paths and session records out of these public dotfiles.
 
 Resolve the exact project, machine, provider and existing task before starting.
-Plates records durable goals, phase claims and evidence; GitHub records commits,
-reviews and CI; Rex reports terminal sessions and presence. None substitutes for
-the others. An unread or unreachable source is unknown, never free or idle.
+The project's Unison workspace records the backlog, plans and claims; GitHub
+records commits, reviews and CI; Rex reports terminal sessions and presence. None
+substitutes for the others. An unread or unreachable source is unknown, never free
+or idle.
 
-Each active worker needs a stable unique `PLATES_SESSION` and explicit provider.
-Use the private project's identity wrapper where available, or set the variables
-on every command. Do not reuse a parent's identity for parallel children or create
-a fresh identity for each command. Separate concurrent writers into worktrees,
-claim before building, and stop when another worker owns the claim.
+Each active worker needs a stable unique identity and explicit provider. Use the
+private project's identity wrapper where available. Do not reuse a parent's
+identity for parallel children or create a fresh identity for each command.
+Separate concurrent writers into worktrees, claim before building, and stop when
+another worker owns the claim.
 
 A handoff retains the exact task, scope, approvals, branch, commit, checks,
 uncertain effects and next action. Verify the old writer stopped before the new
@@ -63,6 +64,37 @@ one starts. Claim tokens and attach receipts are checkout-local; a token alone
 cannot transfer ownership across machines. Never steal a live claim or treat a
 lost dispatch reply as permission to launch a duplicate. Respect the project's
 review, integration and installation checks, and keep unverified routes disabled.
+
+## Plan work in Unison as a tree of outcomes
+
+Projects plan in their Unison workspace (the project's `AGENTS.md` links it; run
+`unison --agent-help` once for the protocol). Unison keeps a flat backlog, so these
+conventions carry the plan:
+
+- **An item is an outcome.** Its body starts with `Done when: <one or two checkable
+  sentences>` and `Check: test: <file> "<test name>"` (or a link to evidence).
+- **Plan before building.** An item with no `Done when` is unplanned. Comment a
+  proposed done-when, check and split on it, then ask the owner with
+  `unison chat send "@<owner> plan for #<id>: accept, change, or split differently?"
+  --item <id> --action`. Build nothing until they answer.
+- **Split into children that each land on their own.** Each child's body starts with
+  `Parent: #<id>` and, when order matters, `Needs: #<a>, #<b>`. The parent's body lists
+  its children as a checklist (`- [ ] #<child>`). Move children above the parent, in
+  the order they can be done, and assign the parent to the owner
+  (`unison backlog assign <id> --to <owner>`) so `claim` never takes it.
+- **Claim only leaves whose needs are closed.** After `unison backlog claim`, read the
+  item: if anything in `Needs:` is still open, `unison backlog stop <id>` and claim the
+  next one.
+- **Close on proof.** A close note links the merged PR and its green CI run. Whoever
+  closes a parent's last child checks the parent's own `Check`, ticks the checklist,
+  and closes the parent too.
+- **Hand checks only a person can do to the owner as a child item** ("Try it on the
+  phone"). A reply that something is off becomes a new child of the same parent.
+- **Found work is a new item, never a fix in passing.** Make it a child when it belongs
+  to the outcome in hand, otherwise a top-level item.
+
+A weekly "Backlog tidy" Recurring task catches what slips: closed parents with open
+children, claimed items whose needs were open, items without `Done when`, stale claims.
 
 ## Close the terminals you opened
 
