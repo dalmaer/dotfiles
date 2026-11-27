@@ -23,8 +23,8 @@
 # key-shaped. The check records the script's hash; `run` refuses a script that
 # changed after it was checked, so what was checked is what runs.
 #
-# Queue: ~/.runme (RUNME_DIR to override). Run scripts move to done/ and their
-# output is kept in logs/.
+# Queue: ~/.runme (RUNME_DIR to override). A script that succeeds moves to done/;
+# one that fails stays queued to run again. Every run's output is appended to logs/.
 
 set -uo pipefail
 
@@ -161,14 +161,20 @@ cmd_run() {
   {
     echo "runme: $base"
     echo "started: $(date '+%Y-%m-%d %H:%M:%S') on $(hostname -s)"
-  } > "$log"
+  } >> "$log"
   bash "$f" 2>&1 | tee -a "$log"
   local rc="${PIPESTATUS[0]}"
   echo "exit: $rc  finished: $(date '+%H:%M:%S')" >> "$log"
-  mv "$f" "$DONE/" && mv "$f.ok" "$DONE/" 2>/dev/null
   echo
-  if [ "$rc" = "0" ]; then echo "done. Log: $log"
-  else echo "FAILED (exit $rc). Log: $log"; fi
+  if [ "$rc" = "0" ]; then
+    mv "$f" "$DONE/" && mv "$f.ok" "$DONE/" 2>/dev/null
+    echo "done. Log: $log"
+  else
+    # A failed script stays in the queue, still checked, so `runme` runs it again once
+    # the cause is fixed, and an agent can mend it (and re-check it) in place.
+    echo "FAILED (exit $rc). Log: $log"
+    echo "It stays queued: type runme to run it again."
+  fi
   exit "$rc"
 }
 
