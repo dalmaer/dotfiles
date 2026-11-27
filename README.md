@@ -223,6 +223,7 @@ cron: a job due while the Mac sleeps runs on wake, where cron skips it.
 |---|---|---|---|
 | `com.dion.nightly-update` | `~/bin/nightly-update.sh`: `brew update`, `upgrade --formula`, `upgrade --cask`, `cleanup`, then any executables in `~/.config/nightly-update.d` (this Mac's own steps, kept out of this repo) | 03:00 daily | `~/Library/Logs/nightly-update.log` |
 | `com.dion.rex-tidy` | `~/bin/rex-tidy`: closes Rex sessions whose every pane has been idle a day (see Rex tidy) | 03:40 daily | `~/Library/Logs/rex-tidy.log` |
+| `com.dion.rex-keep` | `~/bin/rex-keep`: recreates any Rex session listed in `~/.config/rex-keep.conf` that is gone (label, host, folder) | every 15 minutes | `~/Library/Logs/rex-keep.log` |
 
 The plists are **copied, not linked**, unlike everything else here: launchd
 expands neither `~` nor `$HOME`, so each template says `__HOME__` and the

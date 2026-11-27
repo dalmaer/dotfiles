@@ -1,0 +1,20 @@
+#!/bin/bash
+# rex-keep: makes sure the Rex sessions you always want are there, recreating any that is gone.
+# Each line of ~/.config/rex-keep.conf (kept out of this repo) is: LABEL SERVER DIR
+#   LABEL   the session's label;  SERVER  a Rex host label (`rex hosts`), or - for this Mac;
+#   DIR     where its shell starts (~ allowed).
+# A session counts as there when one with that label exists on that server. Nothing is ever closed.
+# Run by launchd every 15 minutes (com.dion.rex-keep); safe to run by hand. Log: ~/Library/Logs/rex-keep.log
+set -uo pipefail
+PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/bin:$HOME/.local/bin:$PATH"
+CONF="${REX_KEEP_CONF:-$HOME/.config/rex-keep.conf}"
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
+[ -f "$CONF" ] || exit 0
+while read -r label server dir; do
+  case "$label" in ''|'#'*) continue ;; esac
+  opts=(--autostart=false); [ "$server" != "-" ] && opts+=(-S "$server")
+  dir="${dir/#\~/$HOME}"
+  if ! list=$(rex "${opts[@]}" ls --json 2>/dev/null); then log "skip $label: can't reach Rex on ${server}"; continue; fi
+  if jq -e --arg l "$label" '[.. | objects | select(.label? == $l)] | length > 0' <<<"$list" >/dev/null; then continue; fi
+  if rex "${opts[@]}" new "$label" -c "$dir" --json >/dev/null 2>&1; then log "made $label on ${server} in $dir"; else log "could not make $label on ${server}"; fi
+done < "$CONF"
