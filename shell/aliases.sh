@@ -47,6 +47,7 @@ alias tm='task-master'
 alias taskmaster='task-master'
 alias 'j!'='jbang'
 alias aic='git add .; aicommits'
+alias r='runme'                       # run the script an agent queued; replaces zsh's builtin r (redo last command), still there as fc -e -
 
 # --- Misc ---------------------------------------------------------------
 alias path='printf "%s\n" $PATH | tr ":" "\n"'
