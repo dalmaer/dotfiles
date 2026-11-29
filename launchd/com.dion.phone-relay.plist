@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template. install.sh / `dot link` replace __HOME__ with this machine's home
+  directory and copy the result to ~/Library/LaunchAgents: launchd expands
+  neither ~ nor $HOME, so the installed copy has to carry real paths.
+  Edit this file, not the installed copy, then run `dot link`.
+
+  phone-relay: re-advertises this Mac's iPhone on the home network while the
+  phone is away and relays it over Tailscale, so devicectl can install builds.
+  It idles until `phone-relay capture` has saved the phone's records.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.dion.phone-relay</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-I</string>
+    <string>__HOME__/bin/phone-relay</string>
+    <string>run</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>SoftResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>8192</integer></dict>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/phone-relay.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/phone-relay.log</string>
+  <key>Nice</key><integer>5</integer>
+</dict>
+</plist>

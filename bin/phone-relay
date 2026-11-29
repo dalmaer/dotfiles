@@ -1,0 +1,392 @@
+#!/usr/bin/python3 -I
+"""phone-relay: lets Xcode and devicectl reach this Mac's iPhone over Tailscale when it is away from home.
+
+CoreDevice finds a phone by Bonjour, which never crosses Tailscale. So, while the phone is away,
+this re-advertises the phone's own pairing records on the home network, pointing at this Mac,
+and relays that traffic to the phone's Tailscale address. Pairing and encryption stay end to end
+between Xcode and the phone; the relay only moves packets. When the phone is back on the home
+network the advertisement stops, so there are never two copies of it.
+
+  phone-relay capture [--ip IP]   while the phone is on the home Wi-Fi: save its pairing records
+  phone-relay status              what is saved and whether the relay is up
+  phone-relay run                 the relay itself (launchd runs it: com.dion.phone-relay)
+
+The phone must be joined to some Wi-Fi network (any, even without internet) for remote installs,
+and after it restarts it needs one cable connection to this Mac before they work again.
+Saved records: ~/.config/phone-relay.json (kept out of this repo). Log: ~/Library/Logs/phone-relay.log
+Based on https://dev.to/kvnpt/how-to-remotely-iterate-deploy-your-sideloaded-ios-apps-over-tailnet-jak
+"""
+import asyncio, json, os, re, resource, signal, subprocess, sys, time
+
+CONF = os.environ.get("PHONE_RELAY_CONF", os.path.expanduser("~/.config/phone-relay.json"))
+STATE = os.path.expanduser("~/.cache/phone-relay/state.json")
+TYPES = ["_remotepairing._tcp", "_remoted._tcp", "_apple-mobdev2._tcp"]
+FRONT_DOOR = 49152
+# The trusted tunnel is QUIC on a per-session port; the article saw 55110-55115 and a reader
+# saw 55346 and 55359. Traffic on each port is logged once, so the range can be narrowed.
+DEFAULT_RANGE = [55000, 55400]
+POLL = 20
+PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+os.environ["PATH"] = PATH + ":" + os.environ.get("PATH", "")
+
+
+def log(*parts):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *parts, flush=True)
+
+
+def collect(args, seconds):
+    """Run a command that never exits on its own (dns-sd) for a few seconds; return its output."""
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        out, _ = p.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        p.terminate()
+        out, _ = p.communicate()
+    return out or ""
+
+
+def browse(stype, seconds=4):
+    names = []
+    for line in collect(["dns-sd", "-B", stype, "local."], seconds).splitlines():
+        m = re.match(r"\s*\S+\s+Add\s+\d+\s+\d+\s+local\.\s+\S+\s+(.+?)\s*$", line)
+        if m and m.group(1) not in names:
+            names.append(m.group(1))
+    return names
+
+
+def parse_txt(line):
+    # dns-sd prints TXT as space-separated key=value, escaping spaces inside values with a backslash.
+    out = {}
+    for item in re.findall(r"(?:\\.|[^ ])+", line.strip()):
+        item = re.sub(r"\\(.)", r"\1", item)
+        k, _, v = item.partition("=")
+        if k:
+            out[k] = v
+    return out
+
+
+def lookup(name, stype, seconds=3):
+    lines = collect(["dns-sd", "-L", name, stype, "local."], seconds).splitlines()
+    for i, line in enumerate(lines):
+        m = re.search(r"can be reached at (\S+?):(\d+) ", line)
+        if m:
+            txt = parse_txt(lines[i + 1]) if i + 1 < len(lines) and "=" in lines[i + 1] else {}
+            return {"type": stype, "name": name, "host": m.group(1), "port": int(m.group(2)), "txt": txt}
+    return None
+
+
+def host_ips(host, seconds=2):
+    ips = set()
+    for line in collect(["dns-sd", "-G", "v4", host], seconds).splitlines():
+        m = re.search(r"\s(\d+\.\d+\.\d+\.\d+)\s", line)
+        if m and " Add " in line:
+            ips.add(m.group(1))
+    return ips
+
+
+def en0_ip():
+    """This Mac's address on its main home-network link (the default route's interface, often en0)."""
+    r = subprocess.run(["route", "-n", "get", "default"], capture_output=True, text=True)
+    m = re.search(r"interface: (\S+)", r.stdout)
+    if not m or m.group(1).startswith("utun"):
+        return None
+    r = subprocess.run(["ipconfig", "getifaddr", m.group(1)], capture_output=True, text=True)
+    return r.stdout.strip() or None
+
+
+def tailscale_peer(name):
+    """The phone's Tailscale IPv4, whether it is online, and its direct (LAN) address if any."""
+    r = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    for p in (json.loads(r.stdout).get("Peer") or {}).values():
+        dns = (p.get("DNSName") or "").split(".")[0]
+        if name in (dns, p.get("HostName")):
+            ip4 = next((a for a in p.get("TailscaleIPs") or [] if "." in a), None)
+            return {"ip": ip4, "online": bool(p.get("Online")), "direct": (p.get("CurAddr") or "").rsplit(":", 1)[0]}
+    return None
+
+
+def load_conf():
+    try:
+        with open(CONF) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def save_json(path, data, mode=0o600):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------- capture
+
+def cmd_capture(argv):
+    want_ip = argv[argv.index("--ip") + 1] if "--ip" in argv else None
+    ts_name = argv[argv.index("--tailscale") + 1] if "--tailscale" in argv else None
+    old = load_conf() or {}
+    ts_name = ts_name or old.get("tailscale")
+    if not ts_name:
+        sys.exit("Name the phone's Tailscale machine the first time: phone-relay capture --tailscale <name>")
+    peer = tailscale_peer(ts_name)
+    if not peer:
+        sys.exit("Tailscale has no machine called %s (tailscale status lists them)." % ts_name)
+    me = en0_ip()
+    print("Looking for iPhones on the home network...")
+    found = {}
+    for stype in TYPES:
+        for name in browse(stype):
+            rec = lookup(name, stype)
+            if not rec:
+                continue
+            ips = host_ips(rec["host"]) - ({me} if me else set())
+            for ip in ips:
+                found.setdefault(ip, {"host": rec["host"], "services": []})["services"].append(rec)
+    if not found:
+        sys.exit("No iPhone is advertising on this network. Put the phone on the home Wi-Fi, unlock it, and try again.")
+    if want_ip is None and peer.get("direct") in found:
+        want_ip = peer["direct"]  # Tailscale reaches the phone directly at this LAN address: it is the one
+    if want_ip not in found:
+        # Without a direct Tailscale path there is no telling which phone is ours, even if only one
+        # is here: another household phone would be saved instead.
+        print("Tailscale is not reaching %s directly on this network, so I can't tell which iPhone is yours."
+              " Unlock it on the home Wi-Fi and try again, or pick it with --ip:" % ts_name)
+        for ip, d in sorted(found.items()):
+            print("  %-16s %s (%d records)" % (ip, d["host"], len(d["services"])))
+        sys.exit(1)
+    d = found[want_ip]
+    conf = {"tailscale": ts_name, "host": d["host"], "services": d["services"],
+            "udp_tcp_range": old.get("udp_tcp_range", DEFAULT_RANGE),
+            "captured": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "captured_ip": want_ip}
+    save_json(CONF, conf)
+    print("Saved %d records for %s (%s) to %s." % (len(d["services"]), d["host"], want_ip, CONF))
+    for s in d["services"]:
+        print("  %s %s port %d" % (s["type"], s["name"], s["port"]))
+
+
+# ---------------------------------------------------------------- status
+
+def cmd_status(_argv):
+    conf = load_conf()
+    if not conf:
+        print("Nothing captured yet: run phone-relay capture --tailscale <name> with the phone on the home Wi-Fi.")
+        return 1
+    print("Phone: %s on Tailscale, advertised as %s" % (conf["tailscale"], conf["host"]))
+    print("Records: %d, captured %s" % (len(conf["services"]), conf.get("captured")))
+    peer = tailscale_peer(conf["tailscale"]) or {}
+    print("Tailscale: %s, %s" % ("online" if peer.get("online") else "offline",
+                                 "direct at " + peer["direct"] if peer.get("direct") else "through a relay"))
+    try:
+        with open(STATE) as f:
+            st = json.load(f)
+        print("Relay: %s (as of %s)%s" % (st.get("state"), st.get("at"),
+                                         "; tunnel ports seen: " + ", ".join(map(str, st["ports_seen"])) if st.get("ports_seen") else ""))
+    except FileNotFoundError:
+        print("Relay: not running (launchctl print gui/$(id -u)/com.dion.phone-relay)")
+    return 0
+
+
+# ---------------------------------------------------------------- relay
+
+class UdpListen(asyncio.DatagramProtocol):
+    def __init__(self, relay, port):
+        self.relay, self.port, self.peers = relay, port, {}
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, addr):
+        self.relay.saw(self.port)
+        up = self.peers.get(addr)
+        if up is None:
+            up = self.peers[addr] = UdpUp(self, addr)
+            asyncio.ensure_future(up.open(self.relay.target, self.port))
+        up.send(data)
+
+    def sweep(self):
+        now = time.monotonic()
+        for addr, up in list(self.peers.items()):
+            if now - up.last > 180:
+                up.close()
+                del self.peers[addr]
+
+
+class UdpUp(asyncio.DatagramProtocol):
+    def __init__(self, listen, addr):
+        self.listen, self.addr, self.transport, self.queue, self.last = listen, addr, None, [], time.monotonic()
+
+    async def open(self, host, port):
+        try:
+            await asyncio.get_event_loop().create_datagram_endpoint(lambda: self, remote_addr=(host, port))
+        except OSError as e:
+            log("udp %d: can't reach the phone: %s" % (port, e))
+
+    def connection_made(self, transport):
+        self.transport = transport
+        for d in self.queue:
+            transport.sendto(d)
+        self.queue = []
+
+    def send(self, data):
+        self.last = time.monotonic()
+        if self.transport:
+            self.transport.sendto(data)
+        else:
+            self.queue.append(data)
+
+    def datagram_received(self, data, _addr):
+        self.last = time.monotonic()
+        self.listen.transport.sendto(data, self.addr)
+
+    def close(self):
+        if self.transport:
+            self.transport.close()
+
+
+async def pipe(reader, writer):
+    try:
+        while True:
+            data = await reader.read(65536)
+            if not data:
+                break
+            writer.write(data)
+            await writer.drain()
+    except (ConnectionError, OSError):
+        pass
+    finally:
+        writer.close()
+
+
+class Relay:
+    def __init__(self, conf, bind, target):
+        self.conf, self.bind, self.target = conf, bind, target
+        self.servers, self.udps, self.ads, self.seen = [], [], [], set()
+
+    def saw(self, port):
+        if port not in self.seen:
+            self.seen.add(port)
+            log("traffic on port %d" % port)
+
+    async def tcp(self, port):
+        async def handle(reader, writer):
+            self.saw(port)
+            try:
+                r2, w2 = await asyncio.open_connection(self.target, port)
+            except OSError as e:
+                log("tcp %d: can't reach the phone: %s" % (port, e))
+                writer.close()
+                return
+            await asyncio.gather(pipe(reader, w2), pipe(r2, writer))
+        return await asyncio.start_server(handle, self.bind, port, reuse_address=True)
+
+    async def start(self):
+        lo, hi = self.conf.get("udp_tcp_range", DEFAULT_RANGE)
+        ports = [FRONT_DOOR] + list(range(lo, hi + 1))
+        loop = asyncio.get_event_loop()
+        failed = []
+        for port in ports:
+            try:
+                self.servers.append(await self.tcp(port))
+                t, p = await loop.create_datagram_endpoint(lambda port=port: UdpListen(self, port),
+                                                           local_addr=(self.bind, port), reuse_port=True)
+                self.udps.append(p)
+            except OSError:
+                failed.append(port)
+        if failed:
+            log("could not listen on %d ports (in use?): %s" % (len(failed), failed[:10]))
+        for s in self.conf["services"]:
+            txt = ["%s=%s" % kv for kv in s["txt"].items()]
+            self.ads.append(subprocess.Popen(
+                ["dns-sd", "-P", s["name"], s["type"], "local", str(s["port"]), self.conf["host"], self.bind] + txt,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        log("relay up: %s -> %s, %d records advertised" % (self.bind, self.target, len(self.ads)))
+
+    def stop(self, why):
+        for a in self.ads:
+            a.terminate()
+        for s in self.servers:
+            s.close()
+        for u in self.udps:
+            for up in u.peers.values():
+                up.close()
+            u.transport.close()
+        self.servers, self.udps, self.ads = [], [], []
+        log("relay down: " + why)
+
+    def sweep(self):
+        for u in self.udps:
+            u.sweep()
+
+
+def phone_is_home(conf, me):
+    """True when the phone itself answers on the home network (any address but ours)."""
+    return bool(host_ips(conf["host"]) - {me})
+
+
+async def run():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(8192, hard), hard))
+    relay, why_down = None, None
+    stopping = asyncio.Event()
+    loop = asyncio.get_event_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stopping.set)
+    while not stopping.is_set():
+        conf = load_conf()
+        me = en0_ip()
+        peer = tailscale_peer(conf["tailscale"]) if conf else None
+        if not conf:
+            why = "nothing captured (phone-relay capture)"
+        elif not me:
+            why = "this Mac is not on a network"
+        elif not peer or not peer.get("online") or not peer.get("ip"):
+            why = "the phone is offline on Tailscale"
+        elif peer.get("direct", "").rsplit(".", 1)[0] == me.rsplit(".", 1)[0]:
+            why = "the phone is on the home network"
+        elif phone_is_home(conf, me):
+            why = "the phone is on the home network"
+        else:
+            why = None
+        if relay and (why or relay.bind != me or relay.target != peer["ip"] or relay.conf != conf):
+            relay.stop(why or "addresses or records changed")
+            relay = None
+        if why is None and relay is None:
+            relay = Relay(conf, me, peer["ip"])
+            await relay.start()
+        if why and why != why_down:
+            log("idle: " + why)
+        why_down = why
+        if relay:
+            relay.sweep()
+        save_json(STATE, {"state": "up" if relay else "idle: " + why, "at": time.strftime("%H:%M:%S"),
+                          "ports_seen": sorted(relay.seen) if relay else []}, 0o644)
+        try:
+            await asyncio.wait_for(stopping.wait(), POLL)
+        except asyncio.TimeoutError:
+            pass
+    if relay:
+        relay.stop("stopped")
+    save_json(STATE, {"state": "stopped", "at": time.strftime("%H:%M:%S")}, 0o644)
+
+
+def main():
+    cmd, argv = (sys.argv[1] if len(sys.argv) > 1 else "status"), sys.argv[2:]
+    if sys.platform != "darwin":
+        sys.exit("phone-relay is macOS only.")
+    if cmd == "capture":
+        cmd_capture(argv)
+    elif cmd == "status":
+        sys.exit(cmd_status(argv))
+    elif cmd == "run":
+        asyncio.get_event_loop().run_until_complete(run())
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()
