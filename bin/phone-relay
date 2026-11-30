@@ -26,6 +26,11 @@ FRONT_DOOR = 49152
 # saw 55346 and 55359. Traffic on each port is logged once, so the range can be narrowed.
 DEFAULT_RANGE = [55000, 55400]
 POLL = 20
+# While the phone is home its pairing record is saved again this often: iOS changes the identifier within minutes.
+REFRESH = 60
+# Only this service is advertised: it is the one whose port is relayed. The others are captured for reference.
+ADVERTISED = "_remotepairing._tcp"
+KEEP_RECORDS = 2
 PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 os.environ["PATH"] = PATH + ":" + os.environ.get("PATH", "")
 
@@ -299,7 +304,7 @@ class Relay:
                 failed.append(port)
         if failed:
             log("could not listen on %d ports (in use?): %s" % (len(failed), failed[:10]))
-        for s in self.conf["services"]:
+        for s in [s for s in self.conf["services"] if s["type"] == ADVERTISED and s["port"] == FRONT_DOOR]:
             txt = ["%s=%s" % kv for kv in s["txt"].items()]
             self.ads.append(subprocess.Popen(
                 ["dns-sd", "-P", s["name"], s["type"], "local", str(s["port"]), self.conf["host"], self.bind] + txt,
@@ -328,18 +333,35 @@ def phone_is_home(conf, me):
     return bool(host_ips(conf["host"]) - {me})
 
 
+def refresh_records(conf):
+    """Save the phone's current pairing records, newest first, while it is home. True when something changed."""
+    host = conf["host"].lower()
+    found = [r for r in (lookup(n, ADVERTISED) for n in browse(ADVERTISED)) if r and r["host"].lower() == host and r["port"] == FRONT_DOOR]
+    old = [s for s in conf["services"] if s["type"] == ADVERTISED]
+    known = {s["name"] for s in old}
+    fresh = [r for r in found if r["name"] not in known]
+    if not fresh:
+        return False
+    conf["services"] = (fresh + old)[:KEEP_RECORDS] + [s for s in conf["services"] if s["type"] != ADVERTISED]
+    conf["captured"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    save_json(CONF, conf)
+    return True
+
+
 async def run():
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(8192, hard), hard))
-    relay, why_down = None, None
+    relay, why_down, refreshed = None, None, 0.0
+    # The lookups wait on other programs for seconds, so they run off the loop that carries the traffic.
+    off = lambda f, *a: loop.run_in_executor(None, f, *a)
     stopping = asyncio.Event()
     loop = asyncio.get_event_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stopping.set)
     while not stopping.is_set():
         conf = load_conf()
-        me = en0_ip()
-        peer = tailscale_peer(conf["tailscale"]) if conf else None
+        me = await off(en0_ip)
+        peer = await off(tailscale_peer, conf["tailscale"]) if conf else None
         if not conf:
             why = "nothing captured (phone-relay capture)"
         elif not me:
@@ -348,7 +370,7 @@ async def run():
             why = "the phone is offline on Tailscale"
         elif peer.get("direct", "").rsplit(".", 1)[0] == me.rsplit(".", 1)[0]:
             why = "the phone is on the home network"
-        elif phone_is_home(conf, me):
+        elif await off(phone_is_home, conf, me):
             why = "the phone is on the home network"
         else:
             why = None
@@ -358,6 +380,10 @@ async def run():
         if why is None and relay is None:
             relay = Relay(conf, me, peer["ip"])
             await relay.start()
+        if why == "the phone is on the home network" and time.monotonic() - refreshed >= REFRESH:
+            refreshed = time.monotonic()
+            if await off(refresh_records, conf):
+                log("saved the phone's newer pairing record")
         if why and why != why_down:
             log("idle: " + why)
         why_down = why
