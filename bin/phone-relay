@@ -16,7 +16,7 @@ and after it restarts it needs one cable connection to this Mac before they work
 Saved records: ~/.config/phone-relay.json (kept out of this repo). Log: ~/Library/Logs/phone-relay.log
 Based on https://dev.to/kvnpt/how-to-remotely-iterate-deploy-your-sideloaded-ios-apps-over-tailnet-jak
 """
-import asyncio, json, os, re, resource, signal, subprocess, sys, time
+import asyncio, json, os, re, resource, signal, socket, subprocess, sys, time
 
 CONF = os.environ.get("PHONE_RELAY_CONF", os.path.expanduser("~/.config/phone-relay.json"))
 STATE = os.path.expanduser("~/.cache/phone-relay/state.json")
@@ -329,8 +329,22 @@ class Relay:
 
 
 def phone_is_home(conf, me):
-    """True when the phone itself answers on the home network (any address but ours)."""
-    return bool(host_ips(conf["host"]) - {me})
+    """
+    True when the phone itself answers on the home network (any address but ours). Its name alone proves nothing:
+    the Mac remembers the address for 75 minutes after the phone has gone, so the phone has to pick up.
+    """
+    return any(answers(ip) for ip in host_ips(conf["host"]) - {me})
+
+
+def answers(ip):
+    """Whether an iPhone's own service ports answer at this address."""
+    for port in (FRONT_DOOR, 62078):
+        try:
+            with socket.create_connection((ip, port), timeout=2):
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def refresh_records(conf):
@@ -351,7 +365,7 @@ def refresh_records(conf):
 async def run():
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(8192, hard), hard))
-    relay, why_down, refreshed = None, None, 0.0
+    relay, why_down, refreshed, quiet = None, None, 0.0, 0
     # The lookups wait on other programs for seconds, so they run off the loop that carries the traffic.
     off = lambda f, *a: loop.run_in_executor(None, f, *a)
     stopping = asyncio.Event()
@@ -370,10 +384,10 @@ async def run():
             why = "the phone is offline on Tailscale"
         elif peer.get("direct", "").rsplit(".", 1)[0] == me.rsplit(".", 1)[0]:
             why = "the phone is on the home network"
-        elif await off(phone_is_home, conf, me):
-            why = "the phone is on the home network"
         else:
-            why = None
+            # A sleeping phone can miss one check, so it counts as away only after three in a row.
+            quiet = 0 if await off(phone_is_home, conf, me) else quiet + 1
+            why = "the phone is on the home network" if quiet < 3 else None
         if relay and (why or relay.bind != me or relay.target != peer["ip"] or relay.conf != conf):
             relay.stop(why or "addresses or records changed")
             relay = None
