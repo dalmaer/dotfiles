@@ -22,9 +22,9 @@ CONF = os.environ.get("PHONE_RELAY_CONF", os.path.expanduser("~/.config/phone-re
 STATE = os.path.expanduser("~/.cache/phone-relay/state.json")
 TYPES = ["_remotepairing._tcp", "_remoted._tcp", "_apple-mobdev2._tcp"]
 FRONT_DOOR = 49152
-# The trusted tunnel is QUIC on a per-session port; the article saw 55110-55115 and a reader
-# saw 55346 and 55359. Traffic on each port is logged once, so the range can be narrowed.
-DEFAULT_RANGE = [55000, 55400]
+# The install tunnel is TCP, on a new port each time: iOS hands out its own ports in order from 49152 up
+# (seen: 49747, 49748). `log stream --predicate 'process == "remotepairingd"'` names the port a try used.
+DEFAULT_RANGE = [49153, 51200]
 POLL = 20
 # While the phone is home its pairing record is saved again this often: iOS changes the identifier within minutes.
 REFRESH = 60
@@ -267,10 +267,84 @@ async def pipe(reader, writer):
         writer.close()
 
 
+# iOS opens its pairing service on FRONT_DOOR at home but on another port after it changes network, and tells
+# only that network which. So the phone is asked: the service is the one port that answers a pairing hello.
+DYNAMIC = range(49152, 65536)
+HELLO = json.dumps({"originatedBy": "host", "sequenceNumber": 0, "message": {"plain": {"_0": {"request": {"_0": {
+    "handshake": {"_0": {"hostOptions": {"attemptPairVerify": True}, "wireProtocolVersion": 19}}}}}}}}).encode()
+
+
+async def opens(host, port, timeout=3):
+    try:
+        _, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+        w.close()
+        return True
+    except (OSError, asyncio.TimeoutError):
+        return False
+
+
+async def pairs(host, port):
+    """Whether the phone's pairing service is what answers on this port."""
+    w = None
+    try:
+        r, w = await asyncio.wait_for(asyncio.open_connection(host, port), 4)
+        w.write(b"RPPairing" + len(HELLO).to_bytes(2, "big") + HELLO)
+        return await asyncio.wait_for(r.readexactly(9), 4) == b"RPPairing"
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+        return False
+    finally:
+        if w:
+            w.close()
+
+
+async def find_door(host, guesses):
+    """The port of the phone's pairing service: a remembered one, else whichever of iOS's own ports it is."""
+    for port in guesses:
+        if await pairs(host, port):
+            return port
+    # iOS listens for pairing only on Wi-Fi, where its other service answers too: no need to ask 16,000 ports without it.
+    if not await opens(host, 62078):
+        return None
+    ports = list(DYNAMIC)
+    for i in range(0, len(ports), 200):
+        batch = ports[i:i + 200]
+        found = await asyncio.gather(*[opens(host, p) for p in batch])
+        for port in [p for p, yes in zip(batch, found) if yes]:
+            if await pairs(host, port):
+                return port
+    return None
+
+
+def last_door():
+    """Where the pairing service was last, so a restart needn't search again."""
+    try:
+        with open(STATE) as f:
+            return int(json.load(f).get("door") or FRONT_DOOR)
+    except (OSError, ValueError, TypeError):
+        return FRONT_DOOR
+
+
 class Relay:
     def __init__(self, conf, bind, target):
         self.conf, self.bind, self.target = conf, bind, target
         self.servers, self.udps, self.ads, self.seen = [], [], [], set()
+        self.door, self.looked, self.looking = last_door(), -1e9, asyncio.Lock()
+
+    async def connect(self, port):
+        """To the phone; the front door goes to wherever the phone's pairing service is now."""
+        if port != FRONT_DOOR:
+            return await asyncio.open_connection(self.target, port)
+        try:
+            return await asyncio.open_connection(self.target, self.door)
+        except ConnectionRefusedError:
+            async with self.looking:
+                if time.monotonic() - self.looked > 30:
+                    found = await find_door(self.target, dict.fromkeys([self.door, FRONT_DOOR]))
+                    self.looked = time.monotonic()
+                    if found and found != self.door:
+                        log("the phone's pairing service is on port %d" % found)
+                        self.door = found
+            return await asyncio.open_connection(self.target, self.door)
 
     def saw(self, port):
         if port not in self.seen:
@@ -281,7 +355,7 @@ class Relay:
         async def handle(reader, writer):
             self.saw(port)
             try:
-                r2, w2 = await asyncio.open_connection(self.target, port)
+                r2, w2 = await self.connect(port)
             except OSError as e:
                 log("tcp %d: can't reach the phone: %s" % (port, e))
                 writer.close()
@@ -404,14 +478,15 @@ async def run():
         if relay:
             relay.sweep()
         save_json(STATE, {"state": "up" if relay else "idle: " + why, "at": time.strftime("%H:%M:%S"),
-                          "ports_seen": sorted(relay.seen) if relay else []}, 0o644)
+                          "ports_seen": sorted(relay.seen) if relay else [],
+                          "door": relay.door if relay else last_door()}, 0o644)
         try:
             await asyncio.wait_for(stopping.wait(), POLL)
         except asyncio.TimeoutError:
             pass
     if relay:
         relay.stop("stopped")
-    save_json(STATE, {"state": "stopped", "at": time.strftime("%H:%M:%S")}, 0o644)
+    save_json(STATE, {"state": "stopped", "at": time.strftime("%H:%M:%S"), "door": last_door()}, 0o644)
 
 
 def main():
