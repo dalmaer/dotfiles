@@ -65,36 +65,17 @@ cannot transfer ownership across machines. Never steal a live claim or treat a
 lost dispatch reply as permission to launch a duplicate. Respect the project's
 review, integration and installation checks, and keep unverified routes disabled.
 
-## Plan work in Unison as a tree of outcomes
+## Follow the project's pinned practice
 
-Projects plan in their Unison workspace (the project's `AGENTS.md` links it; run
-`unison --agent-help` once for the protocol). Unison keeps a flat backlog, so these
-conventions carry the plan:
+For planning, read the project's `.practice.json` and the core and module blocks in
+its `AGENTS.md`. Follow the linked practice at that project's pinned release:
+https://github.com/dalmaer/practice. Unison projects use its Unison module for
+outcomes, dependencies, claims, proof and recurring work. Keep project-specific
+workspace and owner pointers in the project's guide.
 
-- **An item is an outcome.** Its body starts with `Done when: <one or two checkable
-  sentences>` and `Check: test: <file> "<test name>"` (or a link to evidence).
-- **Plan before building.** An item with no `Done when` is unplanned. Comment a
-  proposed done-when, check and split on it, then ask the owner with
-  `unison chat send "@<owner> plan for #<id>: accept, change, or split differently?"
-  --item <id> --action`. Build nothing until they answer.
-- **Split into children that each land on their own.** Each child's body starts with
-  `Parent: #<id>` and, when order matters, `Needs: #<a>, #<b>`. The parent's body lists
-  its children as a checklist (`- [ ] #<child>`). Move children above the parent, in
-  the order they can be done, and assign the parent to the owner
-  (`unison backlog assign <id> --to <owner>`) so `claim` never takes it.
-- **Claim only leaves whose needs are closed.** After `unison backlog claim`, read the
-  item: if anything in `Needs:` is still open, `unison backlog stop <id>` and claim the
-  next one.
-- **Close on proof.** A close note links the merged PR and its green CI run. Whoever
-  closes a parent's last child checks the parent's own `Check`, ticks the checklist,
-  and closes the parent too.
-- **Hand checks only a person can do to the owner as a child item** ("Try it on the
-  phone"). A reply that something is off becomes a new child of the same parent.
-- **Found work is a new item, never a fix in passing.** Make it a child when it belongs
-  to the outcome in hand, otherwise a top-level item.
-
-A weekly "Backlog tidy" Recurring task catches what slips: closed parents with open
-children, claimed items whose needs were open, items without `Done when`, stale claims.
+Practice is the source of these rules; do not restate them here, because a second
+copy drifts when projects upgrade at different times. For a project not yet
+adopted, follow its own guide and track adoption through that project's owner.
 
 ## Close the terminals you opened
 
