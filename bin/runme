@@ -11,7 +11,9 @@
 #
 #   runme new <name> [why]     agent: write ~/.runme/<date>-<name>.sh from a template
 #   runme check <name|file>    agent: validate it; the script won't run until it passes
-#   runme                      person: show the waiting script, confirm, run it, log it
+#   runme                      person: show the waiting script, confirm, run it, log it.
+#                              With several waiting, typing a number picks and runs it:
+#                              the number is the confirmation, so no y/N follows.
 #   runme run <name>           person: the same, for one named script
 #   runme list                 scripts waiting to be run
 #   runme show <name>          print a script
@@ -127,7 +129,7 @@ cmd_list() {
 }
 
 cmd_run() {
-  local f
+  local f picked=""
   if [ -n "${1:-}" ]; then
     f="$(resolve "$1")" || exit 1
   else
@@ -142,6 +144,7 @@ cmd_run() {
       case "$n" in ''|*[!0-9]*) die "not a number" ;; esac
       f="$(printf '%s\n' "$all" | sed -n "${n}p")"
       [ -n "$f" ] || die "no script $n"
+      picked=1
     fi
   fi
 
@@ -151,9 +154,15 @@ cmd_run() {
   echo "---------------------------------------------------------------"
   cat "$f"
   echo "---------------------------------------------------------------"
-  printf 'Run %s? [y/N] ' "$(basename "$f" .sh)"
-  local yn; read -r yn
-  case "$yn" in y|Y|yes) ;; *) echo "not run"; exit 0 ;; esac
+  # Picking a number from the list is the confirmation; a lone script or a named
+  # one still asks, since nothing was chosen by hand yet.
+  if [ -z "$picked" ]; then
+    printf 'Run %s? [y/N] ' "$(basename "$f" .sh)"
+    local yn; read -r yn
+    case "$yn" in y|Y|yes) ;; *) echo "not run"; exit 0 ;; esac
+  else
+    echo "Running $(basename "$f" .sh) (picked by number)"
+  fi
 
   mkdir -p "$DONE" "$LOGS"
   local base; base="$(basename "$f" .sh)"
