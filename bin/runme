@@ -54,6 +54,40 @@ pending() { ls -1 "$DIR"/*.sh 2>/dev/null; }
 
 why_of() { sed -n 's/^# why: //p' "$1" | head -1; }
 
+# --- Looks -------------------------------------------------------------------
+# Color and symbols only on a terminal (and never with NO_COLOR set), so what
+# agents read from `runme list` or a log stays plain text.
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  B=$'\033[1m' D=$'\033[2m' R=$'\033[0m'
+  ACC=$'\033[38;5;75m' OK=$'\033[32m' BAD=$'\033[31m'
+else
+  B="" D="" R="" ACC="" OK="" BAD=""
+fi
+
+cols() { local c="${COLUMNS:-}"; [ -n "$c" ] || c="$(tput cols 2>/dev/null)"; [ -n "$c" ] || c=80; [ "$c" -gt 100 ] && c=100; echo "$c"; }
+rule() { local w; w=$(( $(cols) - 4 )); printf '  %s' "$D"; printf '%*s' "$w" '' | sed 's/ /─/g'; printf '%s\n' "$R"; }
+
+# wrap <indent> <text> -- fold text to the terminal width, every line indented.
+wrap() {
+  local pad; pad="$(printf '%*s' "$1" '')"
+  printf '%s\n' "$2" | fold -s -w $(( $(cols) - $1 - 2 )) | sed "s/^/$pad/; s/ *\$//"
+}
+
+# label_of <file> -- the name given to `new`, without the date in front.
+label_of() { basename "$1" .sh | sed -E 's/^[0-9]{8}-[0-9]{4}-//'; }
+
+# when_of <file> -- "today 11:50", "yesterday 09:02" or "Dec 1 16:40", from the file name.
+when_of() {
+  local stamp d t
+  stamp="$(basename "$1" | grep -oE '^[0-9]{8}-[0-9]{4}')" || { echo ""; return; }
+  d="${stamp%-*}" t="${stamp#*-}"; t="${t:0:2}:${t:2:2}"
+  if [ "$d" = "$(date +%Y%m%d)" ]; then echo "today $t"
+  elif [ "$d" = "$(date -v-1d +%Y%m%d 2>/dev/null)" ]; then echo "yesterday $t"
+  else echo "$(date -j -f %Y%m%d "$d" '+%b %-d' 2>/dev/null || echo "$d") $t"; fi
+}
+
+is_checked() { [ "$(cat "$1.ok" 2>/dev/null)" = "$(hash_of "$1")" ]; }
+
 cmd_new() {
   local name="${1:-}" why="${2:-TODO: one line on what this does and why}"
   [ -n "$name" ] || die "usage: runme new <name> [why]"
@@ -119,13 +153,21 @@ cmd_check() {
 }
 
 cmd_list() {
-  local f n=0
+  local f n=0 total
+  total="$(pending | grep -c . | tr -d ' ')"
+  if [ "$total" = "0" ]; then echo; echo "  ${D}Nothing waiting.${R}"; echo; return 0; fi
+  echo
+  printf '  %srunme%s %s· %s waiting%s\n' "$B" "$R" "$D" "$total" "$R"
   for f in $(pending); do
     n=$((n + 1))
-    local state="checked"; [ "$(cat "$f.ok" 2>/dev/null)" = "$(hash_of "$f")" ] || state="NOT CHECKED"
-    printf '%2d  %s  [%s]\n      %s\n' "$n" "$(basename "$f" .sh)" "$state" "$(why_of "$f")"
+    local state
+    if is_checked "$f"; then state="${OK}✓ checked${R}"; else state="${BAD}✗ not checked${R}"; fi
+    echo
+    printf '  %s%2d%s  %s%s%s   %s\n' "$ACC$B" "$n" "$R" "$B" "$(label_of "$f")" "$R" "$state"
+    wrap 6 "$(why_of "$f")"
+    printf '      %s%s%s\n' "$D" "$(when_of "$f")" "$R"
   done
-  [ "$n" = "0" ] && echo "nothing waiting"
+  echo
   return 0
 }
 
@@ -136,12 +178,14 @@ cmd_run() {
     f="$(resolve "$1")" || exit 1
   else
     local all; all="$(pending)"
-    [ -n "$all" ] || { echo "nothing waiting"; exit 0; }
+    [ -n "$all" ] || { echo; echo "  ${D}Nothing waiting.${R}"; echo; exit 0; }
     if [ "$(printf '%s\n' "$all" | wc -l | tr -d ' ')" = "1" ]; then
       f="$all"
     else
       cmd_list
-      printf 'Which one? [number] '
+      rule
+      echo
+      printf '  %sWhich one?%s %s[1-%s]%s %s›%s ' "$B" "$R" "$D" "$(printf '%s\n' "$all" | grep -c .)" "$R" "$ACC" "$R"
       local n; read -r n
       case "$n" in ''|*[!0-9]*) die "not a number" ;; esac
       f="$(printf '%s\n' "$all" | sed -n "${n}p")"
@@ -151,22 +195,27 @@ cmd_run() {
   fi
 
   [ "$(cat "$f.ok" 2>/dev/null)" = "$(hash_of "$f")" ] \
-    || die "$(basename "$f") hasn't passed 'runme check' since it last changed. Ask the agent to check it."
+    || die "$(label_of "$f") hasn't passed 'runme check' since it last changed. Ask the agent to check it."
 
   if [ -n "$showit" ]; then
-    echo "---------------------------------------------------------------"
-    cat "$f"
-    echo "---------------------------------------------------------------"
+    echo; rule
+    sed "s/^/  /" "$f"
+    rule
   fi
   # Picking a number from the list is the confirmation; a lone script or a named
   # one still asks, since nothing was chosen by hand yet.
   if [ -z "$picked" ]; then
-    printf 'Run %s? [y/N] ' "$(basename "$f" .sh)"
+    echo
+    printf '  %s%s%s\n' "$B" "$(label_of "$f")" "$R"
+    wrap 2 "$(why_of "$f")"
+    echo
+    printf '  %sRun it?%s %s[y/N]%s %s›%s ' "$B" "$R" "$D" "$R" "$ACC" "$R"
     local yn; read -r yn
-    case "$yn" in y|Y|yes) ;; *) echo "not run"; exit 0 ;; esac
-  else
-    echo "Running $(basename "$f" .sh) (picked by number)"
+    case "$yn" in y|Y|yes) ;; *) echo; echo "  ${D}Not run.${R}"; echo; exit 0 ;; esac
   fi
+  echo
+  printf '  %s▶ Running%s %s%s%s\n' "$ACC" "$R" "$B" "$(label_of "$f")" "$R"
+  rule
 
   mkdir -p "$DONE" "$LOGS"
   local base; base="$(basename "$f" .sh)"
@@ -178,15 +227,16 @@ cmd_run() {
   bash "$f" 2>&1 | tee -a "$log"
   local rc="${PIPESTATUS[0]}"
   echo "exit: $rc  finished: $(date '+%H:%M:%S')" >> "$log"
-  echo
+  echo; rule; echo
   if [ "$rc" = "0" ]; then
     mv "$f" "$DONE/" && mv "$f.ok" "$DONE/" 2>/dev/null
-    echo "done. Log: $log"
+    printf '  %s✓ Done.%s\n' "$OK$B" "$R"
+    printf '  %sLog: %s%s\n\n' "$D" "$log" "$R"
   else
     # A failed script stays in the queue, still checked, so `runme` runs it again once
     # the cause is fixed, and an agent can mend it (and re-check it) in place.
-    echo "FAILED (exit $rc). Log: $log"
-    echo "It stays queued: type runme to run it again."
+    printf '  %s✗ Failed (exit %s).%s It stays queued: type runme to run it again.\n' "$BAD$B" "$rc" "$R"
+    printf '  %sLog: %s%s\n\n' "$D" "$log" "$R"
   fi
   exit "$rc"
 }
