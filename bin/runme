@@ -64,6 +64,19 @@ else
   B="" D="" R="" ACC="" OK="" BAD=""
 fi
 
+# pretty -- style a running script's output on a terminal; the log keeps it plain.
+# A step's "==> title" becomes a bold, colored header, the commands' output sits
+# indented beneath it, and lines starting OK or FAIL/ERROR read green or red.
+pretty() {
+  if [ -z "$ACC" ]; then cat; return; fi
+  awk -v acc="$ACC" -v b="$B" -v r="$R" -v ok="$OK" -v bad="$BAD" '
+    /^==> / { sub(/^==> /, ""); printf "  %s%s▸ %s%s\n", acc, b, $0, r; fflush(); next }
+    /^(OK|PASS)([ :.]|$)/ { printf "    %s%s%s%s\n", ok, b, $0, r; fflush(); next }
+    /^(FAIL|ERROR|Error|error)([ :.]|$)/ { printf "    %s%s%s%s\n", bad, b, $0, r; fflush(); next }
+    /^$/ { print; fflush(); next }
+    { printf "    %s\n", $0; fflush() }'
+}
+
 cols() { local c="${COLUMNS:-}"; [ -n "$c" ] || c="$(tput cols 2>/dev/null)"; [ -n "$c" ] || c=80; [ "$c" -gt 100 ] && c=100; echo "$c"; }
 rule() { local w; w=$(( $(cols) - 4 )); printf '  %s' "$D"; printf '%*s' "$w" '' | sed 's/ /─/g'; printf '%s\n' "$R"; }
 
@@ -224,7 +237,7 @@ cmd_run() {
     echo "runme: $base"
     echo "started: $(date '+%Y-%m-%d %H:%M:%S') on $(hostname -s)"
   } >> "$log"
-  bash "$f" 2>&1 | tee -a "$log"
+  bash "$f" 2>&1 | tee -a "$log" | pretty
   local rc="${PIPESTATUS[0]}"
   echo "exit: $rc  finished: $(date '+%H:%M:%S')" >> "$log"
   echo; rule; echo
