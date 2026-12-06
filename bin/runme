@@ -16,6 +16,9 @@
 #                              the number is the confirmation, so no y/N follows.
 #                              -s prints the script before it runs; without it, it doesn't.
 #   runme run [-s] <name>      person: the same, for one named script
+#   runme -a|--all [-s]        person: run every checked script, oldest first, on one y/N
+#                              Stops at the first failure; it and the rest stay queued.
+#                              Unchecked or changed scripts never run; -s as above.
 #   runme list                 scripts waiting to be run
 #   runme show <name>          print a script
 #   runme log [name]           print the newest log (or that script's), for the agent
@@ -226,13 +229,23 @@ cmd_run() {
     local yn; read -r yn
     case "$yn" in y|Y|yes) ;; *) echo; echo "  ${D}Not run.${R}"; echo; exit 0 ;; esac
   fi
+  run_one "$f"
+  exit "$?"
+}
+
+log_of() { echo "$LOGS/$(basename "$1" .sh).log"; }
+
+# run_one <file> -- run a confirmed, checked script: framed output, its own log,
+# moved to done/ on success. Returns the script's exit code.
+run_one() {
+  local f="$1"
   echo
   printf '  %s▶ Running%s %s%s%s\n' "$ACC" "$R" "$B" "$(label_of "$f")" "$R"
   rule
 
   mkdir -p "$DONE" "$LOGS"
   local base; base="$(basename "$f" .sh)"
-  local log="$LOGS/$base.log"
+  local log; log="$(log_of "$f")"
   {
     echo "runme: $base"
     echo "started: $(date '+%Y-%m-%d %H:%M:%S') on $(hostname -s)"
@@ -251,7 +264,91 @@ cmd_run() {
     printf '  %s✗ Failed (exit %s).%s It stays queued: type runme to run it again.\n' "$BAD$B" "$rc" "$R"
     printf '  %sLog: %s%s\n\n' "$D" "$log" "$R"
   fi
-  exit "$rc"
+  return "$rc"
+}
+
+# cmd_all [-s] -- run every waiting checked script, oldest first, on one
+# confirmation. Why: after a day of agents queueing installs, confirming each
+# one from a phone is the slow part. It stops at the first failure so a broken
+# step can't be followed by ones that assumed it worked; that script and the
+# rest stay queued, so `runme --all` carries on once it is fixed. Scripts that
+# are unchecked, or changed since their check, never run: they are named in
+# the summary for the agent to check.
+cmd_all() {
+  local showit="" f
+  if [ "${1:-}" = "-s" ]; then showit=1; shift; fi
+  [ -z "${1:-}" ] || die "usage: runme --all [-s]"
+
+  local runnable="" skipped=""
+  for f in $(pending); do
+    if is_checked "$f"; then runnable="$runnable$f"$'\n'; else skipped="$skipped$f"$'\n'; fi
+  done
+  runnable="${runnable%$'\n'}" skipped="${skipped%$'\n'}"
+
+  if [ -z "$runnable" ]; then
+    echo
+    if [ -z "$skipped" ]; then echo "  ${D}Nothing waiting.${R}"
+    else
+      echo "  ${D}Nothing checked to run.${R}"
+      all_summary "" "" "" "" "$skipped"
+    fi
+    echo
+    return 0
+  fi
+
+  local count n=0; count="$(printf '%s\n' "$runnable" | grep -c .)"
+  echo
+  printf '  %srunme --all%s %s· %s to run, oldest first%s\n' "$B" "$R" "$D" "$count" "$R"
+  for f in $runnable; do
+    n=$((n + 1))
+    echo
+    printf '  %s%2d%s  %s%s%s\n' "$ACC$B" "$n" "$R" "$B" "$(label_of "$f")" "$R"
+    wrap 6 "$(why_of "$f")"
+  done
+  if [ -n "$skipped" ]; then
+    echo
+    printf '  %sNot checked, so not run:%s\n' "$D" "$R"
+    for f in $skipped; do printf '      %s\n' "$(label_of "$f")"; done
+  fi
+  if [ -n "$showit" ]; then
+    for f in $runnable; do
+      echo; rule
+      sed "s/^/  /" "$f"
+      rule
+    done
+  fi
+  echo
+  printf '  %sRun all %s?%s %s[y/N]%s %s›%s ' "$B" "$count" "$R" "$D" "$R" "$ACC" "$R"
+  local yn; read -r yn
+  case "$yn" in y|Y|yes) ;; *) echo; echo "  ${D}Not run.${R}"; echo; return 0 ;; esac
+
+  local passed="" failed="" notreached="" rc=0
+  for f in $runnable; do
+    if [ "$rc" != "0" ]; then notreached="$notreached$f"$'\n'; continue; fi
+    # Re-hash just before running: a script changed after the confirmation is
+    # not the one the person agreed to.
+    if ! is_checked "$f"; then skipped="${skipped:+$skipped$'\n'}$f"; continue; fi
+    run_one "$f"; rc="$?"
+    if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'; else failed="$f"; fi
+  done
+  all_summary "${passed%$'\n'}" "$failed" "$rc" "${notreached%$'\n'}" "$skipped"
+  return "$rc"
+}
+
+# all_summary <passed> <failed> <rc> <not reached> <skipped> -- newline-separated files.
+all_summary() {
+  local f
+  rule
+  printf '  %sSummary%s\n' "$B" "$R"
+  for f in $1; do printf '  %s✓ passed%s       %s\n' "$OK" "$R" "$(label_of "$f")"; done
+  if [ -n "$2" ]; then
+    printf '  %s✗ failed%s       %s (exit %s)\n' "$BAD" "$R" "$(label_of "$2")" "$3"
+    printf '                   %sLog: %s%s\n' "$D" "$(log_of "$2")" "$R"
+  fi
+  for f in $4; do printf '  %s· not reached%s  %s\n' "$D" "$R" "$(label_of "$f")"; done
+  for f in $5; do printf '  %s- skipped%s      %s (not checked since it last changed)\n' "$D" "$R" "$(label_of "$f")"; done
+  if [ -n "$2" ]; then echo; echo "  It and the ones after it stay queued: fix it, then type runme --all."; fi
+  echo
 }
 
 cmd_show() { cat "$(resolve "${1:-}")"; }
@@ -278,7 +375,9 @@ cmd_push() {
 }
 
 case "${1:-}" in
-  ''|-s)         cmd_run "$@" ;;
+  ''|-s)         case "${2:-}" in -a|--all) cmd_all -s; exit "$?" ;; esac
+                 cmd_run "$@" ;;
+  -a|--all)      shift; cmd_all "$@"; exit "$?" ;;
   new)           shift; cmd_new "$@" ;;
   check)         shift; cmd_check "$@" ;;
   run)           shift; cmd_run "$@" ;;
