@@ -100,6 +100,7 @@ zsh  -lic 'type ll'             # zsh login shell loads everything
 bash -c 'echo ok'; zsh -c 'echo ok'   # scripts stay silent
 bash tests/runme-all.sh         # runme --all, in a scratch RUNME_DIR
 bash tests/runme-name.sh        # runme <name>, the same way
+bash tests/runme-yes.sh         # runme -y, the same way
 ```
 
 Tests for `bin/` scripts live in `tests/` and run against a scratch directory
