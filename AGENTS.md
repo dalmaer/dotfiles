@@ -98,7 +98,11 @@ dot validate                    # read-only, exits 2 on error
 bash -lic 'type ll'             # bash login shell loads everything
 zsh  -lic 'type ll'             # zsh login shell loads everything
 bash -c 'echo ok'; zsh -c 'echo ok'   # scripts stay silent
+bash tests/runme-all.sh         # runme --all, in a scratch RUNME_DIR
 ```
+
+Tests for `bin/` scripts live in `tests/` and run against a scratch directory
+(for runme, `RUNME_DIR`), never the real queue or `$HOME`.
 
 Syntax checks are not enough: a sourced file can parse and still load nothing
 or print to stdout. To test without touching the real `$HOME`, install into a
