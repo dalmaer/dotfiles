@@ -12,8 +12,10 @@
 #   runme new <name> [why]     agent: write ~/.runme/<date>-<name>.sh from a template
 #   runme check <name|file>    agent: validate it; the script won't run until it passes
 #   runme [-s]                 person: pick the waiting script, confirm, run it, log it.
-#                              With several waiting, typing a number picks and runs it:
-#                              the number is the confirmation, so no y/N follows.
+#                              With several waiting, the answer picks and runs: a number,
+#                              a name, or several in order ("1 3", "1, 2, 3", "1-3"), with
+#                              an optional y. Picking is the confirmation, so no y/N follows.
+#                              Several stop at the first failure.
 #                              -s prints the script before it runs; without it, it doesn't.
 #   runme run [-s] <name>      person: the same, for one named script
 #   runme [-s] <name>          person: the same, when <name> is a waiting script, not a command
@@ -211,11 +213,46 @@ cmd_run() {
       cmd_list
       rule
       echo
-      printf '  %sWhich one?%s %s[1-%s]%s %s›%s ' "$B" "$R" "$D" "$(printf '%s\n' "$all" | grep -c .)" "$R" "$ACC" "$R"
-      local n; read -r n
-      case "$n" in ''|*[!0-9]*) die "not a number" ;; esac
-      f="$(printf '%s\n' "$all" | sed -n "${n}p")"
-      [ -n "$f" ] || die "no script $n"
+      printf '  %sWhich one?%s %s[1-%s, a name, or several: 1 3]%s %s›%s ' "$B" "$R" "$D" "$(printf '%s\n' "$all" | grep -c .)" "$R" "$ACC" "$R"
+      # The answer picks one script or several, by number, range or name, in the
+      # order typed: "2", "quota-install-main", "1 3", "1, 2, 3", "1-3". An
+      # optional y (or yes, -y) anywhere in it is accepted and changes nothing,
+      # since picking is already the yes.
+      local line words w i lo hi max picks=""
+      max="$(printf '%s\n' "$all" | grep -c .)"
+      read -r line
+      read -r -a words <<<"${line//,/ }"
+      for w in ${words[@]+"${words[@]}"}; do
+        case "$w" in
+          y|Y|yes|-y) continue ;;
+          *[!0-9-]*|-*|*-)
+            queued "$w" || die "no waiting script called '$w' (runme list)"
+            f="$(resolve "$w")" || exit 1 ;;
+          *-*)
+            lo="${w%%-*}" hi="${w#*-}"
+            case "$hi" in *-*) die "not a range: $w" ;; esac
+            [ "$lo" -ge 1 ] && [ "$hi" -le "$max" ] && [ "$lo" -le "$hi" ] \
+              || die "no scripts $w (1 to $max)"
+            i="$lo"
+            while [ "$i" -le "$hi" ]; do
+              f="$(printf '%s\n' "$all" | sed -n "${i}p")"
+              case $'\n'"$picks" in *$'\n'"$f"$'\n'*) ;; *) picks="$picks$f"$'\n' ;; esac
+              i=$((i + 1))
+            done
+            continue ;;
+          *)
+            f="$(printf '%s\n' "$all" | sed -n "${w}p")"
+            { [ "$w" -ge 1 ] && [ -n "$f" ]; } || die "no script $w (1 to $max)" ;;
+        esac
+        case $'\n'"$picks" in *$'\n'"$f"$'\n'*) ;; *) picks="$picks$f"$'\n' ;; esac
+      done
+      picks="${picks%$'\n'}"
+      [ -n "$picks" ] || die "pick a number from 1 to $max, a name, or several (1 3)"
+      if [ "$(printf '%s\n' "$picks" | grep -c .)" -gt 1 ]; then
+        run_picked "$showit" "$picks"
+        exit "$?"
+      fi
+      f="$picks"
       picked=1
     fi
   fi
@@ -228,8 +265,8 @@ cmd_run() {
     sed "s/^/  /" "$f"
     rule
   fi
-  # Picking a number from the list is the confirmation; a lone script or a named
-  # one still asks, since nothing was chosen by hand yet, unless the person typed
+  # Picking from the list, by number or name, is the confirmation; a lone script
+  # or a named one still asks, since nothing was chosen by hand yet, unless the person typed
   # -y, which is the same yes given up front.
   if [ -z "$picked" ] && [ -z "$yes" ]; then
     echo
@@ -285,6 +322,30 @@ run_one() {
 # rest stay queued, so `runme --all` carries on once it is fixed. Scripts that
 # are unchecked, or changed since their check, never run: they are named in
 # the summary for the agent to check.
+# run_picked <showit> <files> -- run several scripts picked from the list, in the
+# order picked, stopping at the first failure. Every one must be checked first:
+# if any isn't, none runs, so the person never gets half of what they asked for.
+run_picked() {
+  local showit="$1" picks="$2" f bad=""
+  for f in $picks; do is_checked "$f" || bad="$bad  $(label_of "$f")"$'\n'; done
+  if [ -n "$bad" ]; then
+    printf '%s' "$bad" >&2
+    die "these haven't passed 'runme check' since they last changed, so none was run. Ask the agent to check them."
+  fi
+  if [ -n "$showit" ]; then
+    for f in $picks; do echo; rule; sed "s/^/  /" "$f"; rule; done
+  fi
+  local passed="" failed="" notreached="" skipped="" rc=0
+  for f in $picks; do
+    if [ "$rc" != "0" ]; then notreached="$notreached$f"$'\n'; continue; fi
+    if ! is_checked "$f"; then skipped="${skipped:+$skipped$'\n'}$f"; continue; fi
+    run_one "$f"; rc="$?"
+    if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'; else failed="$f"; fi
+  done
+  all_summary "${passed%$'\n'}" "$failed" "$rc" "${notreached%$'\n'}" "$skipped" "runme"
+  return "$rc"
+}
+
 cmd_all() {
   local showit="" yes="" f
   while :; do case "${1:-}" in -s) showit=1; shift ;; -y) yes=1; shift ;; *) break ;; esac; done
@@ -362,7 +423,7 @@ all_summary() {
   fi
   for f in $4; do printf '  %s· not reached%s  %s\n' "$D" "$R" "$(label_of "$f")"; done
   for f in $5; do printf '  %s- skipped%s      %s (not checked since it last changed)\n' "$D" "$R" "$(label_of "$f")"; done
-  if [ -n "$2" ]; then echo; echo "  It and the ones after it stay queued: fix it, then type runme --all."; fi
+  if [ -n "$2" ]; then echo; echo "  It and the ones after it stay queued: fix it, then type ${6:-runme --all}."; fi
   echo
 }
 

@@ -101,6 +101,7 @@ bash -c 'echo ok'; zsh -c 'echo ok'   # scripts stay silent
 bash tests/runme-all.sh         # runme --all, in a scratch RUNME_DIR
 bash tests/runme-name.sh        # runme <name>, the same way
 bash tests/runme-yes.sh         # runme -y, the same way
+bash tests/runme-pick.sh        # the Which one? picker, the same way
 ```
 
 Tests for `bin/` scripts live in `tests/` and run against a scratch directory
