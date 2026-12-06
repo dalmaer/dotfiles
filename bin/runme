@@ -16,6 +16,7 @@
 #                              the number is the confirmation, so no y/N follows.
 #                              -s prints the script before it runs; without it, it doesn't.
 #   runme run [-s] <name>      person: the same, for one named script
+#   runme [-s] <name>          person: the same, when <name> is a waiting script, not a command
 #   runme -a|--all [-s]        person: run every checked script, oldest first, on one y/N
 #                              Stops at the first failure; it and the rest stay queued.
 #                              Unchecked or changed scripts never run; -s as above.
@@ -54,6 +55,14 @@ resolve() {
 }
 
 pending() { ls -1 "$DIR"/*.sh 2>/dev/null; }
+
+# queued <name> -- is <name> a waiting script in the queue (by its name or file
+# name)? Only the queue counts, never a path: `runme <name>` is a shortcut for a
+# script an agent queued, not a way to run an arbitrary file.
+queued() {
+  case "$1" in ''|-*|*/*) return 1 ;; esac
+  [ -f "$DIR/$1" ] || ls "$DIR"/*-"$1".sh >/dev/null 2>&1
+}
 
 why_of() { sed -n 's/^# why: //p' "$1" | head -1; }
 
@@ -386,5 +395,8 @@ case "${1:-}" in
   log)           shift; cmd_log "$@" ;;
   push)          shift; cmd_push "$@" ;;
   -h|--help|help) usage ;;
-  *)             die "unknown command '$1' (runme --help)" ;;
+  # A bare name runs that waiting script, as `runme run <name>` does. Commands
+  # come first, so a script can never shadow one; anything else stays an error.
+  *)             queued "$1" || die "unknown command '$1' (runme --help)"
+                 cmd_run "$@" ;;
 esac
