@@ -54,7 +54,7 @@ bin/                  everything here is linked into ~/bin
   runme               agents queue one checked script; you type `runme` to run it
                       (`runme --all` runs every checked one on one confirmation;
                       `-y` answers the confirmation up front; at "Which one?"
-                      type a number, a name, or several: `1 3`, `1, 2`, `1-3`)
+                      type a number, a name, or several: `1 3`, `1, 2`, `1-3`, `all`)
   nightly-update.sh   brew update/upgrade/cleanup, run by launchd at 3am
 launchd/              LaunchAgent templates, installed on macOS (see below)
 shell/
