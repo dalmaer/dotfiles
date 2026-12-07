@@ -68,6 +68,26 @@ setup; echo "# edited" >> "$RUNME_DIR/20260101-1000-three.sh"; pick "1 3"
 expect "if any pick is unchecked, none runs"    '[ "$rc" = 1 ] && [ ! -f "$T/ran.txt" ] && grep -q "none was run" <<<"$out"'
 teardown
 
+setup; pick "all"
+expect "all runs every one, oldest first"       '[ "$rc" = 0 ] && [ "$(ran)" = "one two three four " ] && grep -q "Summary" <<<"$out"'
+teardown
+
+setup; pick "ALL y"
+expect "ALL y works too"                        '[ "$rc" = 0 ] && [ "$(ran)" = "one two three four " ]'
+teardown
+
+setup; echo "# edited" >> "$RUNME_DIR/20260101-0900-two.sh"; pick "all"
+expect "all leaves out a changed one, runs the rest" '[ "$rc" = 0 ] && [ "$(ran)" = "one three four " ] && grep -q "skipped *two" <<<"$out" && ls "$RUNME_DIR" | grep -q two.sh'
+teardown
+
+setup; for f in "$RUNME_DIR"/*.sh; do echo "# edited" >> "$f"; done; pick "all"
+expect "all with nothing checked runs nothing"  '[ "$rc" = 1 ] && [ ! -f "$T/ran.txt" ] && grep -q "none of them" <<<"$out"'
+teardown
+
+FAILS=two setup; pick "all"
+expect "all stops at the first failure"         '[ "$rc" = 1 ] && [ "$(ran)" = "one two " ]'
+teardown
+
 setup; pick "9"
 expect "a number past the list is refused"      '[ "$rc" = 1 ] && [ ! -f "$T/ran.txt" ]'
 pick "nosuch"
