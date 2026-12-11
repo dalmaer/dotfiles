@@ -52,7 +52,8 @@ bin/                  everything here is linked into ~/bin
   ledge-email-sync    keep Gmail stars and Ledge tasks in step, through BenOS (every 10 min)
   mac-inventory       read-only report: apps, brew, toolchains, drift from the Brewfile
   runme               agents queue one checked script; you type `runme` to run it
-                      (`runme --all` runs every checked one on one confirmation;
+                      (`runme --all` runs every checked one on one confirmation,
+                      keeping on past a failure; `--all-exit` stops at the first;
                       `-y` answers the confirmation up front; at "Which one?"
                       type a number, a name, or several: `1 3`, `1, 2`, `1-3`, `all`)
   nightly-update.sh   brew update/upgrade/cleanup, run by launchd at 3am

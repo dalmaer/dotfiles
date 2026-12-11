@@ -21,7 +21,9 @@
 #   runme [-s] <name>          person: the same, when <name> is a waiting script, not a command
 #   runme -y ...               person: with run, a name or --all, answer the y/N up front
 #   runme -a|--all [-s] [-y]   person: run every checked script, oldest first, on one y/N
-#                              Stops at the first failure; it and the rest stay queued.
+#                              Keeps going past a failure; failed ones stay queued.
+#   runme --all-exit [-s] [-y] person: the same, but stops at the first failure;
+#                              it and the rest stay queued.
 #                              Unchecked or changed scripts never run; -s as above.
 #   runme list                 scripts waiting to be run
 #   runme show <name>          print a script
@@ -331,9 +333,11 @@ run_one() {
 
 # cmd_all [-s] -- run every waiting checked script, oldest first, on one
 # confirmation. Why: after a day of agents queueing installs, confirming each
-# one from a phone is the slow part. It stops at the first failure so a broken
-# step can't be followed by ones that assumed it worked; that script and the
-# rest stay queued, so `runme --all` carries on once it is fixed. Scripts that
+# one from a phone is the slow part. --all keeps going past a failure, since
+# queued scripts are meant to be independent, so one broken install doesn't
+# hold up the rest; failed ones stay queued. --all-exit (ALL_EXIT=1) stops at
+# the first failure instead, for when a later script may assume an earlier one
+# worked; that script and the rest stay queued. Scripts that
 # are unchecked, or changed since their check, never run: they are named in
 # the summary for the agent to check.
 # run_picked <showit> <files> -- run several scripts picked from the list, in the
@@ -354,9 +358,9 @@ run_picked() {
     if [ "$rc" != "0" ]; then notreached="$notreached$f"$'\n'; continue; fi
     if ! is_checked "$f"; then skipped="${skipped:+$skipped$'\n'}$f"; continue; fi
     run_one "$f"; rc="$?"
-    if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'; else failed="$f"; fi
+    if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'; else failed="$rc|$f"; fi
   done
-  all_summary "${passed%$'\n'}" "$failed" "$rc" "${notreached%$'\n'}" "$skipped" "runme"
+  all_summary "${passed%$'\n'}" "$failed" "${notreached%$'\n'}" "$skipped" "runme"
   return "$rc"
 }
 
@@ -376,7 +380,7 @@ cmd_all() {
     if [ -z "$skipped" ]; then echo "  ${D}Nothing waiting.${R}"
     else
       echo "  ${D}Nothing checked to run.${R}"
-      all_summary "" "" "" "" "$skipped"
+      all_summary "" "" "" "$skipped"
     fi
     echo
     return 0
@@ -384,7 +388,8 @@ cmd_all() {
 
   local count n=0; count="$(printf '%s\n' "$runnable" | grep -c .)"
   echo
-  printf '  %srunme --all%s %s· %s to run, oldest first%s\n' "$B" "$R" "$D" "$count" "$R"
+  local cmd="runme --all"; [ -n "${ALL_EXIT:-}" ] && cmd="runme --all-exit"
+  printf '  %s%s%s %s· %s to run, oldest first%s\n' "$B" "$cmd" "$R" "$D" "$count" "$R"
   for f in $runnable; do
     n=$((n + 1))
     echo
@@ -412,32 +417,39 @@ cmd_all() {
     case "$yn" in y|Y|yes) ;; *) echo; echo "  ${D}Not run.${R}"; echo; return 0 ;; esac
   fi
 
-  local passed="" failed="" notreached="" rc=0
+  local passed="" failed="" notreached="" rc=0 worst=0
   for f in $runnable; do
-    if [ "$rc" != "0" ]; then notreached="$notreached$f"$'\n'; continue; fi
+    if [ "$worst" != "0" ] && [ -n "${ALL_EXIT:-}" ]; then notreached="$notreached$f"$'\n'; continue; fi
     # Re-hash just before running: a script changed after the confirmation is
     # not the one the person agreed to.
     if ! is_checked "$f"; then skipped="${skipped:+$skipped$'\n'}$f"; continue; fi
     run_one "$f"; rc="$?"
-    if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'; else failed="$f"; fi
+    if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'
+    else failed="$failed$rc|$f"$'\n'; [ "$worst" = "0" ] && worst="$rc"; fi
   done
-  all_summary "${passed%$'\n'}" "$failed" "$rc" "${notreached%$'\n'}" "$skipped"
-  return "$rc"
+  all_summary "${passed%$'\n'}" "${failed%$'\n'}" "${notreached%$'\n'}" "$skipped" "$cmd"
+  return "$worst"
 }
 
-# all_summary <passed> <failed> <rc> <not reached> <skipped> -- newline-separated files.
+# all_summary <passed> <failed> <not reached> <skipped> [cmd] -- newline-separated
+# files; each failed entry is <exit code>|<file>.
 all_summary() {
-  local f
+  local f e
   rule
   printf '  %sSummary%s\n' "$B" "$R"
   for f in $1; do printf '  %s✓ passed%s       %s\n' "$OK" "$R" "$(label_of "$f")"; done
+  for e in $2; do
+    f="${e#*|}"
+    printf '  %s✗ failed%s       %s (exit %s)\n' "$BAD" "$R" "$(label_of "$f")" "${e%%|*}"
+    printf '                   %sLog: %s%s\n' "$D" "$(log_of "$f")" "$R"
+  done
+  for f in $3; do printf '  %s· not reached%s  %s\n' "$D" "$R" "$(label_of "$f")"; done
+  for f in $4; do printf '  %s- skipped%s      %s (not checked since it last changed)\n' "$D" "$R" "$(label_of "$f")"; done
   if [ -n "$2" ]; then
-    printf '  %s✗ failed%s       %s (exit %s)\n' "$BAD" "$R" "$(label_of "$2")" "$3"
-    printf '                   %sLog: %s%s\n' "$D" "$(log_of "$2")" "$R"
+    echo
+    if [ -n "$3" ]; then echo "  It and the ones after it stay queued: fix it, then type ${5:-runme --all}."
+    else echo "  Failed ones stay queued: fix them, then type ${5:-runme --all}."; fi
   fi
-  for f in $4; do printf '  %s· not reached%s  %s\n' "$D" "$R" "$(label_of "$f")"; done
-  for f in $5; do printf '  %s- skipped%s      %s (not checked since it last changed)\n' "$D" "$R" "$(label_of "$f")"; done
-  if [ -n "$2" ]; then echo; echo "  It and the ones after it stay queued: fix it, then type ${6:-runme --all}."; fi
   echo
 }
 
@@ -464,12 +476,14 @@ cmd_push() {
   echo "on $host now. Tell the person to run runme there."
 }
 
-# Leading person flags, in any order: -s (show), -y (yes up front), -a/--all.
-flags=() all=""
+# Leading person flags, in any order: -s (show), -y (yes up front), -a/--all,
+# --all-exit.
+flags=() all="" ALL_EXIT=""
 while :; do
   case "${1:-}" in
     -s|-y)    flags+=("$1"); shift ;;
     -a|--all) all=1; shift ;;
+    --all-exit) all=1; ALL_EXIT=1; shift ;;
     *)        break ;;
   esac
 done
