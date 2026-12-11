@@ -40,14 +40,29 @@ EOF
 }
 ran() { cat "$T/ran.txt" 2>/dev/null | tr '\n' ' '; }
 
-# 1. One confirmation runs checked scripts oldest first and stops at the first failure.
+# 0. --all keeps going past a failure; the failed one stays queued.
+setup
+add 20260101-0800 first 0
+add 20260101-0900 second 3
+add 20260101-1000 third 0
+add 20260101-1100 fourth 5
+out="$(echo y | "$RUNME" --all 2>&1)"; rc=$?
+expect "keeps going: runs every script"         '[ "$(ran)" = "first second third fourth " ]'
+expect "keeps going: exits with first failure"  '[ "$rc" = 3 ]'
+expect "keeps going: passed ones move to done"  '[ -f "$RUNME_DIR/done/20260101-1000-third.sh" ]'
+expect "keeps going: failed ones stay queued"   '[ -f "$RUNME_DIR/20260101-0900-second.sh" ] && [ -f "$RUNME_DIR/20260101-1100-fourth.sh" ]'
+expect "keeps going: summary names both fails" 'grep -q "failed *second (exit 3)" <<<"$out" && grep -q "failed *fourth (exit 5)" <<<"$out"'
+expect "keeps going: nothing not reached"       '! grep -q "not reached" <<<"$out"'
+teardown
+
+# 1. --all-exit runs checked scripts oldest first and stops at the first failure.
 setup
 add 20260101-0900 second 3
 add 20260101-0800 first 0
 add 20260101-1000 third 0
 add 20260101-0830 loose 0 unchecked
 add 20260101-0930 edited 0 changed
-out="$(echo y | "$RUNME" --all 2>&1)"; rc=$?
+out="$(echo y | "$RUNME" --all-exit 2>&1)"; rc=$?
 expect "asks once for the batch"                 '[ "$(grep -c "Run all 3?" <<<"$out")" = 1 ]'
 expect "exits with the failing script's code"   '[ "$rc" = 3 ]'
 expect "runs oldest first, stops at failure"    '[ "$(ran)" = "first second " ]'

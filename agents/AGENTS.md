@@ -29,10 +29,11 @@ them commands to copy. Use `runme`:
    worked. Don't ask them to paste the output.
 
 When several scripts are queued, the person can type `runme --all` to run every
-checked one, oldest first, on one confirmation. It stops at the first failure,
-leaving that script and the rest queued, and never runs a script that is
-unchecked or changed since its check. So check every script you queue, and
-don't let one depend on a later one.
+checked one, oldest first, on one confirmation. It keeps going past a failure,
+leaving each failed script queued; `runme --all-exit` stops at the first
+failure instead, leaving that script and the rest queued. Neither runs a script
+that is unchecked or changed since its check. So check every script you queue,
+and don't let one depend on a later one.
 
 If the commands must run on another Mac, check the script here, then
 `runme push <host> <name>` copies it to that Mac's queue over ssh. Say which
