@@ -220,7 +220,7 @@ cmd_run() {
       # order typed: "2", "quota-install-main", "1 3", "1, 2, 3", "1-3". An
       # optional y (or yes, -y) anywhere in it is accepted and changes nothing,
       # since picking is already the yes.
-      local line words w i lo hi max picks="" left=""
+      local line words w i lo hi max picks="" left="" keepgoing=""
       max="$(printf '%s\n' "$all" | grep -c .)"
       read -r line
       read -r -a words <<<"${line//,/ }"
@@ -229,7 +229,9 @@ cmd_run() {
           y|Y|yes|-y) continue ;;
           all|ALL|All)
             # Every waiting script, oldest first, like --all: one not checked
-            # since it last changed is left out (and named in the summary).
+            # since it last changed is left out (and named in the summary), and
+            # a failure doesn't stop the rest, as with --all (not --all-exit).
+            keepgoing=1
             for f in $all; do
               if is_checked "$f"; then
                 case $'\n'"$picks" in *$'\n'"$f"$'\n'*) ;; *) picks="$picks$f"$'\n' ;; esac
@@ -265,7 +267,7 @@ cmd_run() {
       fi
       [ -n "$picks" ] || die "pick a number from 1 to $max, a name, or several (1 3)"
       if [ -n "$left" ] || [ "$(printf '%s\n' "$picks" | grep -c .)" -gt 1 ]; then
-        run_picked "$showit" "$picks" "$left"
+        run_picked "$showit" "$picks" "$left" "$keepgoing"
         exit "$?"
       fi
       f="$picks"
@@ -340,11 +342,12 @@ run_one() {
 # worked; that script and the rest stay queued. Scripts that
 # are unchecked, or changed since their check, never run: they are named in
 # the summary for the agent to check.
-# run_picked <showit> <files> -- run several scripts picked from the list, in the
-# order picked, stopping at the first failure. Every one must be checked first:
+# run_picked <showit> <files> [left] [keepgoing] -- run several scripts picked
+# from the list, in the order picked, stopping at the first failure; with
+# keepgoing (the answer included "all") it runs the rest anyway, like --all. Every one must be checked first:
 # if any isn't, none runs, so the person never gets half of what they asked for.
 run_picked() {
-  local showit="$1" picks="$2" left="${3:-}" f bad=""
+  local showit="$1" picks="$2" left="${3:-}" keepgoing="${4:-}" f bad=""
   for f in $picks; do is_checked "$f" || bad="$bad  $(label_of "$f")"$'\n'; done
   if [ -n "$bad" ]; then
     printf '%s' "$bad" >&2
@@ -353,15 +356,16 @@ run_picked() {
   if [ -n "$showit" ]; then
     for f in $picks; do echo; rule; sed "s/^/  /" "$f"; rule; done
   fi
-  local passed="" failed="" notreached="" skipped="$left" rc=0
+  local passed="" failed="" notreached="" skipped="$left" rc=0 worst=0
   for f in $picks; do
-    if [ "$rc" != "0" ]; then notreached="$notreached$f"$'\n'; continue; fi
+    if [ "$worst" != "0" ] && [ -z "$keepgoing" ]; then notreached="$notreached$f"$'\n'; continue; fi
     if ! is_checked "$f"; then skipped="${skipped:+$skipped$'\n'}$f"; continue; fi
     run_one "$f"; rc="$?"
-    if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'; else failed="$rc|$f"; fi
+    if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'
+    else failed="$failed$rc|$f"$'\n'; [ "$worst" = "0" ] && worst="$rc"; fi
   done
-  all_summary "${passed%$'\n'}" "$failed" "${notreached%$'\n'}" "$skipped" "runme"
-  return "$rc"
+  all_summary "${passed%$'\n'}" "${failed%$'\n'}" "${notreached%$'\n'}" "$skipped" "runme"
+  return "$worst"
 }
 
 cmd_all() {
