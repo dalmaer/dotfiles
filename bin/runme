@@ -116,7 +116,9 @@ when_of() {
   else echo "$(date -j -f %Y%m%d "$d" '+%b %-d' 2>/dev/null || echo "$d") $t"; fi
 }
 
-is_checked() { [ "$(cat "$1.ok" 2>/dev/null)" = "$(hash_of "$1")" ]; }
+# A script that is gone (another runme already ran it and moved it to done/)
+# is never "checked": without this an empty hash matched an empty .ok.
+is_checked() { [ -f "$1" ] && [ "$(cat "$1.ok" 2>/dev/null)" = "$(hash_of "$1")" ]; }
 
 cmd_new() {
   local name="${1:-}" why="${2:-TODO: one line on what this does and why}"
@@ -368,6 +370,7 @@ run_picked() {
   local passed="" failed="" notreached="" skipped="$left" rc=0 worst=0
   for f in $picks; do
     if [ "$worst" != "0" ] && [ -z "$keepgoing" ]; then notreached="$notreached$f"$'\n'; continue; fi
+    if [ ! -f "$f" ]; then printf '\n  %s%s already ran in another runme; skipped.%s\n' "$D" "$(label_of "$f")" "$R"; continue; fi
     if ! is_checked "$f"; then skipped="${skipped:+$skipped$'\n'}$f"; continue; fi
     run_one "$f"; rc="$?"
     if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'
@@ -435,6 +438,7 @@ cmd_all() {
     if [ "$worst" != "0" ] && [ -n "${ALL_EXIT:-}" ]; then notreached="$notreached$f"$'\n'; continue; fi
     # Re-hash just before running: a script changed after the confirmation is
     # not the one the person agreed to.
+    if [ ! -f "$f" ]; then printf '\n  %s%s already ran in another runme; skipped.%s\n' "$D" "$(label_of "$f")" "$R"; continue; fi
     if ! is_checked "$f"; then skipped="${skipped:+$skipped$'\n'}$f"; continue; fi
     run_one "$f"; rc="$?"
     if [ "$rc" = "0" ]; then passed="$passed$f"$'\n'
