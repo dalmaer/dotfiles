@@ -183,6 +183,12 @@ cmd_check() {
     local svc; svc="$(cat "$HOME/.config/runme/op-service" 2>/dev/null || true)"
     _fail "uses 1Password through the desktop app, which needs someone at the Mac; set OP_SERVICE_ACCOUNT_TOKEN first, e.g. export OP_SERVICE_ACCOUNT_TOKEN=\"\$(security find-generic-password -s ${svc:-<service>} -w)\", and read only from vaults that account can see"
   fi
+  # Unison's account commands talk to a local test server unless told which
+  # server to use, so a sign-in step fails with "connection refused" mid-run.
+  if grep -qE '(^|[^A-Za-z0-9_-])unison[[:space:]]+(login|logout|whoami[[:space:]]+--user|workspace[[:space:]])' <<<"$(grep -vE '^[[:space:]]*#' "$f")" \
+     && ! grep -qE 'UNISON_SERVER=|--server[[:space:]=]' "$f"; then
+    _fail "runs a Unison account command (login, whoami --user, workspace) without naming a server, so it reaches localhost; export UNISON_SERVER=<the workspace's server URL> near the top, or pass --server"
+  fi
 
   if [ "$bad" = "1" ]; then
     rm -f "$f.ok"
