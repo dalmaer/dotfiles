@@ -316,6 +316,32 @@ cmd_run() {
   exit "$?"
 }
 
+# rex_status <state> [progress] [message] -- tell Rex how a run is going, so its tab
+# shows a progress pie and its Activity view lists the run, with the failure text
+# when one fails (OSC 7501: state is idle, working, blocked, done or error). Only
+# inside Rex ($REX_BLOCK set) and only to a terminal; elsewhere it does nothing.
+rex_status() {
+  [ -n "${REX_BLOCK:-}" ] && [ -t 2 ] || return 0
+  local f="state=$1;app=runme"
+  [ -n "${2:-}" ] && f="$f;progress=$2"
+  [ -n "${3:-}" ] && f="$f;msg=$(printf '%s' "$3" | base64 | tr -d '\n')"
+  printf '\033]7501;%s\007' "$f" >&2
+}
+
+# step_status <total> -- pass a run's output through unchanged, reporting each
+# '==> step' line to Rex as "n of total" and remembering the last FAIL line.
+step_status() {
+  local total="$1" n=0 line
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+    case "$line" in
+      '==> '*) n=$((n + 1))
+        rex_status working "$(( total > 0 ? (n - 1) * 100 / total : 0 ))" "$n of $total: ${line#==> }" ;;
+      FAIL*|ERROR*) printf '%s' "$line" > "$STATUS_FAIL" ;;
+    esac
+  done
+}
+
 log_of() { echo "$LOGS/$(basename "$1" .sh).log"; }
 
 # run_one <file> -- run a confirmed, checked script: framed output, its own log,
@@ -333,8 +359,14 @@ run_one() {
     echo "runme: $base"
     echo "started: $(date '+%Y-%m-%d %H:%M:%S') on $(hostname -s)"
   } >> "$log"
-  bash "$f" 2>&1 | tee -a "$log" | pretty
+  local total; total="$(grep -cE '^[[:space:]]*step[[:space:]]' "$f" || true)"
+  STATUS_FAIL="$(mktemp)"
+  rex_status working 0 "$(label_of "$f")"
+  bash "$f" 2>&1 | tee -a "$log" | step_status "${total:-0}" | pretty
   local rc="${PIPESTATUS[0]}"
+  if [ "$rc" = "0" ]; then rex_status "done" 100 "$(label_of "$f")"
+  else rex_status error "" "$(cat "$STATUS_FAIL" 2>/dev/null || true)${rc:+ (exit $rc)}"; fi
+  rm -f "$STATUS_FAIL"
   echo "exit: $rc  finished: $(date '+%H:%M:%S')" >> "$log"
   echo; rule; echo
   if [ "$rc" = "0" ]; then
