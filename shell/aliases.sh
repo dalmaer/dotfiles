@@ -49,6 +49,7 @@ alias 'j!'='jbang'
 alias aic='git add .; aicommits'
 alias r='runme'                       # run the script an agent queued; replaces zsh's builtin r (redo last command), still there as fc -e -
 alias ra='runme --all'
+alias ry='runme --all -y'              # run every checked runme script without the y/N
 
 # --- Misc ---------------------------------------------------------------
 alias path='printf "%s\n" $PATH | tr ":" "\n"'
