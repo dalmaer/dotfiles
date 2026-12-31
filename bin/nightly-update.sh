@@ -48,6 +48,43 @@ for bf in "$HOME/.dotfiles/Brewfile" "$HOME/Brewfile.local"; do
 done
 npm_pkgs="$(echo $npm_pkgs)"   # unquoted on purpose: collapses whitespace
 
+# Casks are downloads, so macOS marks them "from the internet" and stops to ask
+# the first time each new version runs. For a command-line cask that prompt has
+# no window: every background run just hangs until someone clicks Open. Clear
+# that mark on the casks the Brewfiles list (the person chose to install them),
+# after the upgrades above. Each stays signed and notarized; other apps keep
+# the prompt. Set NIGHTLY_KEEP_QUARANTINE=1 to skip this.
+if [ "$(uname)" = Darwin ] && [ "${NIGHTLY_KEEP_QUARANTINE:-0}" != 1 ] && command -v jq >/dev/null 2>&1; then
+  casks=""
+  for bf in "$HOME/.dotfiles/Brewfile" "$HOME/Brewfile.local"; do
+    [ -r "$bf" ] || continue
+    casks="$casks $(sed -n -E 's/^[[:space:]]*cask[[:space:]]+"([^"]+)".*/\1/p' "$bf")"
+  done
+  installed=""
+  for c in $casks; do
+    [ -d "$(brew --prefix)/Caskroom/${c##*/}" ] && installed="$installed $c"
+  done
+  if [ -n "$installed" ]; then
+    # shellcheck disable=SC2086 # one word per cask
+    brew info --cask --json=v2 $installed 2>/dev/null \
+      | jq -r --arg room "$(brew --prefix)/Caskroom" '.casks[] | ($room + "/" + .token),
+          (.artifacts[]? | .app? // empty | .[] | select(type == "string") | "/Applications/" + .)' \
+      | while IFS= read -r path; do
+          [ -e "$path" ] || continue
+          if grep -q 'com.apple.quarantine' <<< "$(xattr -r "$path" 2>/dev/null)"; then
+            # xattr -dr exits non-zero if any one file refuses, so check the
+            # result rather than the exit code.
+            xattr -dr com.apple.quarantine "$path" 2>/dev/null
+            if grep -q 'com.apple.quarantine' <<< "$(xattr -r "$path" 2>/dev/null)"; then
+              echo "nightly-update: could not clear first-launch prompt on $path"
+            else
+              echo "nightly-update: cleared first-launch prompt on $path"
+            fi
+          fi
+        done
+  fi
+fi
+
 # launchd's PATH has no fnm shims, so ask fnm for its default node when there
 # is no npm on PATH after `brew shellenv`.
 npm_cmd=""
